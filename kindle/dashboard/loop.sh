@@ -102,6 +102,7 @@ fetch_and_show() {
   rm -f "$IMG"
   # thêm ?t=... để không bị bộ nhớ đệm CDN trả ảnh cũ
   curl -s -L -m 60 -o "$IMG" "$IMAGE_URL?t=$(date +%s)"
+  [ "${WIFI_OFF_WHILE_SLEEP:-1}" = 1 ] && wifi 0   # tải xong là tắt Wi-Fi ngay cho đỡ pin
   if [ ! -s "$IMG" ]; then
     log "Tải ảnh thất bại"
     eips 1 1 "Tai anh that bai - se thu lai sau"
@@ -115,7 +116,7 @@ fetch_and_show() {
   if [ "$b" -lt "${LOW_BATTERY:-15}" ] 2>/dev/null; then
     eips 1 1 "PIN YEU ${b}% - HAY SAC"
   fi
-  log "Đã cập nhật (pin ${b}%, vẽ pin bằng: ${FBINK:-eips})"
+  log "Đã cập nhật (pin ${b}%)"
   return 0
 }
 
@@ -153,27 +154,69 @@ sleep_secs() {
   echo $(( mins * 60 ))
 }
 
+# 1 nếu đang cắm sạc/cắm nguồn, 0 nếu không
+charging() {
+  c=$(lipc-get-prop com.lab126.powerd isCharging 2>/dev/null)
+  if [ -z "$c" ]; then
+    c=0
+    for f in /sys/class/power_supply/*/online /sys/class/power_supply/*/status; do
+      grep -qiE "^(1|charging|full)$" "$f" 2>/dev/null && c=1
+    done
+  fi
+  echo "$c"
+}
+
+# trạng thái để ghi nhật ký (dò chỗ tốn pin)
+state() {
+  l=$(cat /sys/class/backlight/*/actual_brightness 2>/dev/null | head -n 1)
+  w=$(lipc-get-prop com.lab126.wifid cmState 2>/dev/null)
+  echo "đèn ${l:-?}, wifi ${w:-?}, sạc $(charging)"
+}
+
 go_to_sleep() {
   secs=$1
   [ "${WIFI_OFF_WHILE_SLEEP:-1}" = 1 ] && wifi 0
-  log "Ngủ ${secs}s"
   sleep 10   # chờ màn hình vẽ xong; cũng là khoảng để dừng script nếu cần
+  set_light "${FRONTLIGHT:-0}"
+  log "Ngủ ${secs}s ($(state))"
   [ -n "$DASH_ONCE" ] && exit 0
   RTC=/sys/class/rtc/rtc1
   [ -d "$RTC" ] || RTC=/sys/class/rtc/rtc0
   wake_at=$(( $(date +%s) + secs ))
-  # đặt báo thức RTC rồi ngủ sâu; nếu không được thì sleep thường
-  if { echo 0 > "$RTC/wakealarm" &&
-       echo "+${secs}" > "$RTC/wakealarm" &&
-       echo mem > /sys/power/state; } 2>/dev/null; then
-    set_light "${FRONTLIGHT:-0}"
-    # Tỉnh dậy sớm hơn giờ hẹn quá 60 giây = có người bấm nút nguồn → thoát dashboard
-    if [ "$(date +%s)" -lt $(( wake_at - 60 )) ]; then
-      exit_dashboard
+  while :; do
+    left=$(( wake_at - $(date +%s) ))
+    [ $left -gt 5 ] || return 0
+    chg0=$(charging)
+    t0=$(date +%s)
+    # đặt báo thức RTC rồi ngủ sâu; nếu không được thì sleep thường
+    if { echo 0 > "$RTC/wakealarm" &&
+         echo "+${left}" > "$RTC/wakealarm" &&
+         echo mem > /sys/power/state; } 2>/dev/null; then
+      set_light "${FRONTLIGHT:-0}"
+      now=$(date +%s)
+      if [ "$now" -lt $(( wake_at - 60 )) ]; then
+        sleep 2   # chờ trạng thái sạc cập nhật
+        if [ "$(charging)" != "$chg0" ]; then
+          # cắm/rút sạc cũng đánh thức máy: KHÔNG thoát, ngủ tiếp tới giờ hẹn
+          log "Cắm/rút sạc (sau $(( now - t0 ))s) → ngủ tiếp"
+          continue
+        fi
+        if [ $(( now - t0 )) -lt 3 ]; then
+          # vừa ngủ đã dậy ngay = máy không vào được ngủ sâu (vd đang cắm máy tính) → chờ thường
+          log "Không ngủ sâu được → chờ thường ${left}s"
+          sleep "$left"
+          return 0
+        fi
+        # dậy sớm, không đổi trạng thái sạc = có người bấm nút nguồn → thoát dashboard
+        exit_dashboard
+      fi
+      return 0
+    else
+      log "Không ngủ sâu được → chờ thường ${left}s"
+      sleep "$left"
+      return 0
     fi
-  else
-    sleep "$secs"
-  fi
+  done
 }
 
 exit_dashboard() {

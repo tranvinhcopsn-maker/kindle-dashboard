@@ -3,8 +3,8 @@ name: Cập nhật dashboard Kindle
 on:
   schedule:
     # Giờ trong cron là UTC (giờ VN = UTC + 7). GitHub có thể chạy trễ.
-    # 8:00–22:30 giờ VN: 30 phút/lần (01:00–15:30 UTC). Sau 22:30 nghỉ tới 8:00 sáng.
-    - cron: "0,30 1-15 * * *"
+    # Vẽ ảnh lúc phút :20 và :50 (giờ VN 7:20–22:50) để ảnh luôn sẵn trước khi Kindle tải lúc :00 và :30
+    - cron: "20,50 0-15 * * *"
   workflow_dispatch:
   push:
     branches: [main]
