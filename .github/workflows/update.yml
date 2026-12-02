@@ -46,7 +46,7 @@ jobs:
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
           DASH_SKIP_CALENDARS: ${{ vars.DASH_SKIP_CALENDARS }}
-          DASH_LAYOUT: ${{ vars.DASH_LAYOUT || 'lich' }}   # lich (mặc định) / claude
+          DASH_LAYOUT: ${{ vars.DASH_LAYOUT || 'lon' }}   # lon (dọc: 3 số to, mặc định) / lich / claude
           # Toạ độ thành phố cho thời tiết — sửa 2 số dưới (lấy từ Google Maps)
           DASH_LAT: "13.7782"
           DASH_LON: "109.2415"
@@ -56,7 +56,7 @@ jobs:
           DASH_SCALE: "1.15"
           # Kích thước màn Kindle: Paperwhite 3 = 1072 x 1448 (PW5/Oasis = 1236 x 1648)
           # Hướng màn hình: doc (dọc) / ngang (cổng sạc bên trái)
-          DASH_ORIENT: "ngang"
+          DASH_ORIENT: "doc"
           DASH_PW: "1072"
           DASH_PH: "1448"
           DASH_FABLE_KEY: ${{ vars.DASH_FABLE_KEY }}

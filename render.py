@@ -33,6 +33,7 @@ W, H = round(CW / SCALE), round(CH / SCALE)   # kích thước "logic" dùng khi
 TZ = ZoneInfo(os.environ.get("DASH_TZ", "Asia/Ho_Chi_Minh"))
 # Bỏ qua các lịch có tên trong danh sách này (phân tách bằng dấu phẩy)
 # Bố cục (biến DASH_LAYOUT): lich = ngày + thời tiết ở đầu (mặc định) · claude = bỏ đầu trang, mục Claude to ở trên cùng
+#   lon = (màn dọc) 3 số to: Claude phiên hiện tại · Claude tuần này · thời tiết + lịch tháng, không có việc cần làm
 TITLE = os.environ.get("DASH_TITLE") or "Claude"   # tiêu đề bố cục "claude"
 LAYOUT = (os.environ.get("DASH_LAYOUT") or "lich").strip().lower()
 SKIP_CALENDARS = {s.strip() for s in os.environ.get("DASH_SKIP_CALENDARS", "").split(",") if s.strip()}
@@ -865,6 +866,149 @@ def render(events: list[Event], tasks: list[Task], now: datetime, weather: Weath
     return img
 
 
+# ---------------------------------------------------------------- bố cục dọc "lon"
+def _big_row(d, y, label, big_txt, lines, pct=None, warn=False, icon=None):
+    """1 hàng thông số to: nhãn nhỏ ở trên · số rất to bên trái · (icon) · 3 dòng chú thích bên phải · (thanh % nếu có)."""
+    d.text((MARGIN, y), label, font=font("Bold", 26), fill=DARK)
+    fp = font("Bold", 136)
+    cy = y + 100
+    if pct is not None or big_txt == "--":
+        x_end = _pct_text(d, MARGIN - 6, cy, pct, fp)
+    else:
+        d.text((MARGIN - 6, cy), big_txt, font=fp, fill=BLACK, anchor="lm")
+        x_end = MARGIN - 6 + d.textlength(big_txt, font=fp)
+    rx = max(x_end + 36, MARGIN + 430)
+    if icon:   # icon thời tiết nằm giữa số to và cột chữ
+        draw_icon(d, icon, int((x_end + rx) / 2 - 4), int(cy - 6), 46)
+    rw = W - MARGIN - rx
+    fonts = [font("SemiBold", 32), font("Medium", 26), font("Regular", 24)]
+    cols = [BLACK, DARK, MID]
+    ly = cy - 64
+    for i, t in enumerate(lines[:3]):
+        if not t:
+            continue
+        if i == 0 and warn:   # cảnh báo: chữ trắng trên nền đen
+            tw = min(d.textlength(t, font=fonts[0]), rw - 32)
+            d.rounded_rectangle([rx, ly - 6, rx + tw + 32, ly + 40], radius=23, fill=BLACK)
+            d.text((rx + 16, ly + 17), fit(d, t, fonts[0], rw - 32), font=fonts[0], fill=WHITE, anchor="lm")
+        else:
+            d.text((rx, ly + 17), fit(d, t, fonts[i], rw), font=fonts[i], fill=cols[i], anchor="lm")
+        ly += 44 if i == 0 else 34
+    y = cy + 62
+    if pct is not None:
+        bx0, bx1, bh = MARGIN, W - MARGIN, 22
+        d.rounded_rectangle([bx0, y, bx1, y + bh], radius=bh // 2, outline=BLACK, width=3)
+        for q in (0.25, 0.5, 0.75):
+            x = bx0 + (bx1 - bx0) * q
+            d.line([(x, y + 7), (x, y + bh - 7)], fill=LIGHT, width=2)
+        if pct:
+            fw = max(bh, (bx1 - bx0) * min(pct, 100) / 100)
+            d.rounded_rectangle([bx0, y, bx0 + fw, y + bh], radius=bh // 2, fill=BLACK)
+        y += bh
+    return y
+
+
+def _claude_lines(v, now):
+    pct = v.get("utilization")
+    left, reset_at = _remaining(v.get("resets_at"), now)
+    when = ""
+    if reset_at:
+        when = f"{reset_at:%H:%M}" if reset_at.date() == now.date() else f"{THU_NGAN[reset_at.weekday()]} {reset_at:%H:%M}"
+    return pct, [_status(pct) if pct is not None else "Chưa có số liệu",
+                 f"đặt lại {when}" if when else "", left]
+
+
+def _upcoming_col(d, y, x0, x1, events, now, y_end):
+    """Cột "Sắp tới": mỗi sự kiện 2 dòng (ngày giờ · tên). Sự kiện đang diễn ra có chấm ●."""
+    today = now.date()
+    ups = sorted([e for e in events if event_day(e) > today or (e.all_day and event_day(e) == today)
+                  or (not e.all_day and e.end > now)],
+                 key=lambda e: (event_day(e), not e.all_day, e.start or now))
+    y = section_title(d, y, "Sắp tới", f"{len(ups)}" if ups else "", x0, x1)
+    if not ups:
+        d.text((x0, y + 4), "Không có lịch.", font=font("Regular", 28), fill=MID)
+        return
+    f_dt, f_ev, f_evb = font("Medium", 23), font("Regular", 28), font("SemiBold", 28)
+    step = 74
+    for i, e in enumerate(ups):
+        if y + step > y_end - (0 if i == len(ups) - 1 else 34):
+            d.text((x0, y + 2), f"+ {len(ups) - i} sự kiện khác", font=font("Regular", 24), fill=MID)
+            return
+        ed = event_day(e)
+        day_lbl = "Hôm nay" if ed == today else "Ngày mai" if ed == today + timedelta(days=1) \
+            else f"{THU_NGAN[ed.weekday()]} {ed.day}/{ed.month}"
+        when = day_lbl + (" · cả ngày" if e.all_day else f" · {hm(e.start)}")
+        live = (not e.all_day) and e.start <= now
+        first = i == 0
+        d.text((x0, y), when, font=f_dt, fill=BLACK if first else DARK)
+        title = ("● " if live else "") + e.title
+        d.text((x0, y + 28), fit(d, title, f_evb if first else f_ev, x1 - x0), font=f_evb if first else f_ev, fill=BLACK)
+        y += step
+
+
+def render_lon(events, tasks, now, weather) -> Image.Image:
+    """Màn dọc: 3 thông số to (Claude phiên hiện tại · Claude tuần này · thời tiết) + lịch tháng. Không có việc cần làm."""
+    from lunar import solar_to_lunar
+    today = now.date()
+    img = Image.new("L", (CW, CH), WHITE)
+    d = ScaledDraw(img)
+
+    # ---- dòng đầu: ngày + âm lịch | giờ lấy số liệu Claude
+    y = 34
+    ld, lm, _, leap = solar_to_lunar(today.day, today.month, today.year)
+    d.text((MARGIN, y), f"{THU[today.weekday()]} {today.day}/{today.month}", font=font("Bold", 40), fill=BLACK)
+    fx = MARGIN + d.textlength(f"{THU[today.weekday()]} {today.day}/{today.month}", font=font("Bold", 40)) + 18
+    d.text((fx, y + 10), f"Âm lịch {ld}/{lm}{' nhuận' if leap else ''}", font=font("Regular", 28), fill=MID)
+    usage = CLAUDE_USAGE or {}
+    if usage.get("fetched_at"):
+        try:
+            ft = datetime.fromisoformat(usage["fetched_at"].replace("Z", "+00:00")).astimezone(TZ)
+            stale = (now - ft).total_seconds() > 7200
+            note = f"SỐ LIỆU CŨ · {ft:%H:%M %d/%m}" if stale else f"Claude lúc {ft:%H:%M}"
+            fn = font("SemiBold" if stale else "Regular", 24)
+            d.text((W - MARGIN - d.textlength(note, font=fn), y + 14), note, font=fn, fill=BLACK if stale else MID)
+        except ValueError:
+            pass
+    y += 62
+    d.line([(MARGIN, y), (W - MARGIN, y)], fill=BLACK, width=6)
+    y += 22
+
+    # ---- 1 + 2: Claude phiên hiện tại, tuần này
+    for key, name in (("five_hour", "CLAUDE · PHIÊN HIỆN TẠI"), ("seven_day", "CLAUDE · TUẦN NÀY")):
+        pct, lines = _claude_lines(usage.get(key) or {}, now)
+        y = _big_row(d, y, name, "--", lines, pct, warn=pct is not None and pct >= 80)
+        y += 18
+        d.line([(MARGIN, y), (W - MARGIN, y)], fill=PALE, width=2)
+        y += 14
+
+    # ---- 3: thời tiết
+    if weather:
+        aqi = f"AQI {weather.aqi} {aqi_label(weather.aqi).lower()}" if weather.aqi is not None else ""
+        y = _big_row(d, y, "THỜI TIẾT", f"{round(weather.temp)}°",
+                     [weather.desc, f"Thấp {round(weather.tmin)}° · Cao {round(weather.tmax)}°",
+                      f"Mưa {weather.rain}%" + (f" · {aqi}" if aqi else "")], icon=weather.icon)
+    else:
+        y = _big_row(d, y, "THỜI TIẾT", "--", ["Chưa lấy được thời tiết", "", ""])
+    y += 4
+    d.line([(MARGIN, y), (W - MARGIN, y)], fill=BLACK, width=6)
+    y += 22
+
+    # ---- lịch tháng thu nhỏ (trái) + sắp tới (phải)
+    footer_y = H - 64
+    gap = 40
+    mx1 = MARGIN + (W - 2 * MARGIN - gap) * 0.48
+    ux0 = mx1 + gap
+    d.line([((mx1 + ux0) / 2, y + 4), ((mx1 + ux0) / 2, footer_y - 20)], fill=PALE, width=2)
+    draw_month(d, y, MARGIN, mx1, today, {event_day(e) for e in events}, footer_y - 16, min_row=40)
+    _upcoming_col(d, y, ux0, W - MARGIN, events, now, footer_y - 12)
+
+    # ---- chân trang
+    d.line([(MARGIN, footer_y), (W - MARGIN, footer_y)], fill=LIGHT, width=2)
+    d.text((MARGIN, footer_y + 16), f"Cập nhật {now.strftime('%H:%M %d/%m')}", font=font("Regular", 24), fill=MID)
+    draw_battery(d, footer_y + 16, now)
+    return img
+
+
 def battery_text(now: datetime) -> str:
     """'Pin 60%' từ số liệu Kindle gửi lên (bỏ qua nếu cũ hơn 3 giờ)."""
     k = KINDLE or {}
@@ -933,7 +1077,7 @@ def draw_claude_header(d, y, x0, x1, usage, now):
         d.line([(mx, y + 8), (mx, y + 164)], fill=PALE, width=2)
 
 
-def draw_month(d, y, x0, x1, today, marked, y_max=None) -> int:
+def draw_month(d, y, x0, x1, today, marked, y_max=None, min_row=56) -> int:
     """Lịch cả tháng, tuần bắt đầu thứ Hai. Mỗi ô: ngày dương (to) + ngày âm (nhỏ). Hôm nay: ô đen. Có sự kiện: chấm dưới."""
     import calendar
     from lunar import solar_to_lunar
@@ -942,7 +1086,11 @@ def draw_month(d, y, x0, x1, today, marked, y_max=None) -> int:
     ld, lm, _, _ = solar_to_lunar(today.day, today.month, today.year)
     note = f"Âm lịch tháng {lm}"
     fr = font("Medium", 24)
-    d.text((x1 - d.textlength(note, font=fr), y + 2), note, font=fr, fill=MID)
+    room = x1 - x0 - d.textlength(f"THÁNG {today.month}/{today.year}", font=f_head) - 16
+    if d.textlength(note, font=fr) > room:
+        note = f"ÂL th.{lm}"
+    if d.textlength(note, font=fr) <= room:
+        d.text((x1 - d.textlength(note, font=fr), y + 2), note, font=fr, fill=MID)
     y += 44
     d.line([(x0, y), (x1, y)], fill=BLACK, width=3)
     y += 10
@@ -953,7 +1101,7 @@ def draw_month(d, y, x0, x1, today, marked, y_max=None) -> int:
         d.text((cx, y + 12), n, font=fw, fill=DARK if i < 6 else BLACK, anchor="mm")
     y += 30
     weeks = calendar.Calendar(0).monthdatescalendar(today.year, today.month)
-    row_h = 56 if y_max is None else max(56, min(96, (y_max - y) / len(weeks)))
+    row_h = 56 if y_max is None else max(min_row, min(96, (y_max - y) / len(weeks)))
     big = row_h >= 70
     f_day, f_lun = font("SemiBold", 32 if big else 26), font("Regular", 19 if big else 16)
     for wk in weeks:
@@ -971,7 +1119,7 @@ def draw_month(d, y, x0, x1, today, marked, y_max=None) -> int:
             d.text((cx, cy + (20 if big else 15)), lt, font=f_lun, fill=(PALE if is_today else (PALE if other else MID)), anchor="mm")
             if dt in marked and not other:
                 r = 4
-                dx = cx + cell_w / 2 - 14
+                dx = cx + cell_w / 2 - (14 if cell_w >= 70 else 10)
                 d.ellipse([dx - r, y + 10 - r, dx + r, y + 10 + r], fill=WHITE if is_today else BLACK)
         y += row_h
     return y
@@ -1086,7 +1234,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="_site/dashboard.png")
     ap.add_argument("--sample", help="file JSON dữ liệu mẫu (không gọi Google)")
-    ap.add_argument("--layout", help="lich | claude (mặc định lấy từ DASH_LAYOUT)")
+    ap.add_argument("--layout", help="lich | claude | lon (mặc định lấy từ DASH_LAYOUT)")
     ap.add_argument("--now", help="giả lập thời điểm, vd 2026-11-03T10:30")
     ap.add_argument("--preview", help="(bố cục ngang) lưu thêm ảnh chưa xoay để xem trước")
     args = ap.parse_args()
@@ -1114,6 +1262,8 @@ def main():
         if args.preview:
             img.save(args.preview, optimize=True)
         img = img.transpose(Image.ROTATE_90)   # xoay ngược chiều kim đồng hồ: cổng sạc nằm bên trái
+    elif LAYOUT == "lon":
+        img = render_lon(events, tasks, now, weather)
     else:
         img = render(events, tasks, now, weather)
     out = Path(args.out)
