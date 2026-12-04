@@ -50,6 +50,8 @@ jobs:
           # Toạ độ thành phố cho thời tiết — sửa 2 số dưới (lấy từ Google Maps)
           DASH_LAT: "13.7782"
           DASH_LON: "109.2415"
+          # Khoá weatherapi.com (Settings → Secrets → Actions). Không có thì dùng Open-Meteo
+          WEATHERAPI_KEY: ${{ secrets.WEATHERAPI_KEY }}
           # Tiêu đề bố cục claude (tuỳ chọn)
           DASH_TITLE: "Claude"
           # Cỡ chữ: 1.3 mặc định, nhỏ hơn thì hiện được nhiều việc hơn

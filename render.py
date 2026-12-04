@@ -541,8 +541,14 @@ class Weather:
     code: int
     tmin: float
     tmax: float
-    rain: int            # % khả năng mưa
+    rain: int | None     # % khả năng mưa trong 3 giờ tới (None = nguồn không có số này)
     aqi: int | None = None
+    source: str = ""     # tên nguồn, hiện trên màn hình
+    at: str = ""         # giờ của số liệu, "HH:MM"
+
+    @property
+    def rain_text(self):
+        return "Mưa 3h tới " + ("--" if self.rain is None else f"{self.rain}%")
 
     @property
     def desc(self):
@@ -574,15 +580,62 @@ def _get_json(url, params, headers=None, tries=3):
     raise last
 
 
+def _dry_code(code, precip, cloud, min_mm):
+    """Nguồn báo mưa nhưng lượng mưa hiện tại không đáng kể → hiện nắng/mây theo độ che phủ."""
+    if not 51 <= code <= 82 or precip is None or cloud is None or precip >= min_mm:
+        return code
+    return 0 if cloud < 20 else 1 if cloud < 50 else 2 if cloud < 85 else 3
+
+
+def _next_hours(pairs, now_ts, hours=3):
+    """Khả năng mưa cao nhất từ giờ hiện tại đến hết `hours` giờ. pairs = [(timestamp đầu giờ, %)]."""
+    probs = [p for t, p in pairs if p is not None and now_ts - 3600 < t < now_ts + (hours - 1) * 3600 + 1]
+    return round(max(probs)) if probs else None
+
+
+def _hhmm(ts):
+    return datetime.fromtimestamp(ts, TZ).strftime("%H:%M")
+
+
+# mã thời tiết của WeatherAPI → mã WMO dùng chung ở trên
+WAPI_CODE = {1000: 0, 1003: 2, 1006: 3, 1009: 3, 1030: 45, 1135: 45, 1147: 45,
+             1063: 80, 1072: 51, 1150: 51, 1153: 51, 1168: 51, 1171: 55, 1180: 61, 1183: 61,
+             1186: 63, 1189: 63, 1192: 65, 1195: 65, 1198: 61, 1201: 63, 1240: 80, 1243: 81, 1246: 82,
+             1087: 95, 1273: 95, 1276: 95, 1279: 95, 1282: 95}
+
+
+def _weather_weatherapi() -> Weather:
+    """Nguồn chính (cần biến WEATHERAPI_KEY)."""
+    import time
+    key = os.environ.get("WEATHERAPI_KEY", "").strip()
+    if not key:
+        raise RuntimeError("chưa có WEATHERAPI_KEY")
+    try:
+        r = _get_json("https://api.weatherapi.com/v1/forecast.json",
+                      {"key": key, "q": f"{LAT},{LON}", "days": 2, "aqi": "no", "alerts": "no"})
+    except Exception as e:  # không để khoá lọt vào log
+        raise RuntimeError(str(e).replace(key, "***")) from None
+    cur, days = r["current"], r["forecast"]["forecastday"]
+    code = _dry_code(WAPI_CODE.get(cur["condition"]["code"], 3), cur.get("precip_mm"), cur.get("cloud"), 0.2)
+    rain = _next_hours([(h["time_epoch"], h.get("chance_of_rain")) for d in days for h in d["hour"]], time.time())
+    return Weather(cur["temp_c"], code, days[0]["day"]["mintemp_c"], days[0]["day"]["maxtemp_c"], rain,
+                   source="WeatherAPI", at=_hhmm(cur["last_updated_epoch"]))
+
+
 def _weather_openmeteo() -> Weather:
+    import time
     r = _get_json("https://api.open-meteo.com/v1/forecast", {
-        "latitude": LAT, "longitude": LON, "timezone": str(TZ), "forecast_days": 1,
-        "current": "temperature_2m,weather_code",
-        "daily": "temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+        "latitude": LAT, "longitude": LON, "timezone": str(TZ), "forecast_days": 2, "timeformat": "unixtime",
+        "current": "temperature_2m,weather_code,precipitation,cloud_cover",
+        "hourly": "precipitation_probability",
+        "daily": "temperature_2m_max,temperature_2m_min",
     })
-    return Weather(r["current"]["temperature_2m"], r["current"]["weather_code"],
-                   r["daily"]["temperature_2m_min"][0], r["daily"]["temperature_2m_max"][0],
-                   r["daily"]["precipitation_probability_max"][0] or 0)
+    cur, h = r["current"], r["hourly"]
+    code = _dry_code(cur["weather_code"], cur.get("precipitation"), cur.get("cloud_cover"), 0.1)
+    rain = _next_hours(list(zip(h["time"], h["precipitation_probability"])), time.time())
+    return Weather(cur["temperature_2m"], code,
+                   r["daily"]["temperature_2m_min"][0], r["daily"]["temperature_2m_max"][0], rain,
+                   source="Open-Meteo", at=_hhmm(cur["time"]))
 
 
 def _weather_met() -> Weather:
@@ -599,14 +652,15 @@ def _weather_met() -> Weather:
             break
     code = next((c for k, c in MET_SYMBOL if k in sym), 3)
     probs = [(t["data"].get("next_1_hours") or {}).get("details", {}).get("probability_of_precipitation")
-             for t in ts[:12]]
+             for t in ts[:3]]
     probs = [p for p in probs if p is not None]
-    return Weather(temps[0], code, min(temps), max(temps), min(100, round(max(probs))) if probs else 0)
+    return Weather(temps[0], code, min(temps), max(temps), min(100, round(max(probs))) if probs else None,
+                   source="MET Norway", at=datetime.now(TZ).strftime("%H:%M"))
 
 
 def fetch_weather() -> Weather | None:
     w = None
-    for name, fn in (("Open-Meteo", _weather_openmeteo), ("MET Norway", _weather_met)):
+    for name, fn in (("WeatherAPI", _weather_weatherapi), ("Open-Meteo", _weather_openmeteo), ("MET Norway", _weather_met)):
         try:
             w = fn()
             print("Thời tiết lấy từ", name)
@@ -732,7 +786,7 @@ def render(events: list[Event], tasks: list[Task], now: datetime, weather: Weath
             d.text((right - tw, y - 6), t, font=ft, fill=BLACK)
             draw_icon(d, weather.icon, int(right - tw - 85), y + 52, 62)
             l1 = f"{weather.desc} · {round(weather.tmin)}–{round(weather.tmax)}°"
-            l2 = f"Mưa {weather.rain}%" + (f" · AQI {weather.aqi} {aqi_label(weather.aqi)}" if weather.aqi is not None else "")
+            l2 = weather.rain_text + (f" · AQI {weather.aqi} {aqi_label(weather.aqi)}" if weather.aqi is not None else "")
             fw = font("Medium", 28)
             d.text((right - d.textlength(l1, font=fw), y + 124), l1, font=fw, fill=DARK)
             d.text((right - d.textlength(l2, font=f_sub), y + 164), l2, font=f_sub, fill=MID)
@@ -984,9 +1038,10 @@ def render_lon(events, tasks, now, weather) -> Image.Image:
     # ---- 3: thời tiết
     if weather:
         aqi = f"AQI {weather.aqi} {aqi_label(weather.aqi).lower()}" if weather.aqi is not None else ""
-        y = _big_row(d, y, "THỜI TIẾT", f"{round(weather.temp)}°",
+        label = "THỜI TIẾT" + (f" · {weather.source} {weather.at}" if weather.source else "")
+        y = _big_row(d, y, label, f"{round(weather.temp)}°",
                      [weather.desc, f"Thấp {round(weather.tmin)}° · Cao {round(weather.tmax)}°",
-                      f"Mưa {weather.rain}%" + (f" · {aqi}" if aqi else "")], icon=weather.icon)
+                      weather.rain_text + (f" · {aqi}" if aqi else "")], icon=weather.icon)
     else:
         y = _big_row(d, y, "THỜI TIẾT", "--", ["Chưa lấy được thời tiết", "", ""])
     y += 4
@@ -1146,7 +1201,7 @@ def render_landscape(events, tasks, now, weather) -> Image.Image:
         d.text((right - tw, y + 4), t, font=ft, fill=BLACK)
         draw_icon(d, weather.icon, int(right - tw - 66), y + 54, 48)
         r2 = f"{weather.desc} {round(weather.tmin)}–{round(weather.tmax)}°"
-        r3 = f"Mưa {weather.rain}%" + (f" · AQI {weather.aqi}" if weather.aqi is not None else "")
+        r3 = weather.rain_text + (f" · AQI {weather.aqi}" if weather.aqi is not None else "")
         fw = font("Medium", 26)
         d.text((right - d.textlength(r2, font=fw), y + 106), r2, font=fw, fill=DARK)
         d.text((right - d.textlength(r3, font=font("Regular", 24)), y + 140), r3, font=font("Regular", 24), fill=MID)
