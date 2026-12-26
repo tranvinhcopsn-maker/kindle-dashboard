@@ -52,8 +52,8 @@ jobs:
           DASH_LON: "109.2415"
           # Khoá weatherapi.com (Settings → Secrets → Actions). Không có thì dùng Open-Meteo
           WEATHERAPI_KEY: ${{ secrets.WEATHERAPI_KEY }}
-          # Tiêu đề bố cục claude (tuỳ chọn)
-          DASH_TITLE: "Claude"
+          # Tiêu đề mục usage (mặc định Antigravity)
+          DASH_TITLE: "Antigravity"
           # Cỡ chữ: 1.3 mặc định, nhỏ hơn thì hiện được nhiều việc hơn
           DASH_SCALE: "1.15"
           # Kích thước màn Kindle: Paperwhite 3 = 1072 x 1448 (PW5/Oasis = 1236 x 1648)

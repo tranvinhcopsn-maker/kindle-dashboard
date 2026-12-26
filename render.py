@@ -32,9 +32,9 @@ CW, CH = (PH, PW) if ORIENT == "ngang" else (PW, PH)   # kích thước khung v�
 W, H = round(CW / SCALE), round(CH / SCALE)   # kích thước "logic" dùng khi bố trí
 TZ = ZoneInfo(os.environ.get("DASH_TZ", "Asia/Ho_Chi_Minh"))
 # Bỏ qua các lịch có tên trong danh sách này (phân tách bằng dấu phẩy)
-# Bố cục (biến DASH_LAYOUT): lich = ngày + thời tiết ở đầu (mặc định) · claude = bỏ đầu trang, mục Claude to ở trên cùng
-#   lon = (màn dọc) 3 số to: Claude phiên hiện tại · Claude tuần này · thời tiết + lịch tháng, không có việc cần làm
-TITLE = os.environ.get("DASH_TITLE") or "Claude"   # tiêu đề bố cục "claude"
+# Bố cục (biến DASH_LAYOUT): lich = ngày + thời tiết ở đầu (mặc định) · claude = bỏ đầu trang, mục usage to ở trên cùng
+#   lon = (màn dọc) 3 số to: Antigravity phiên 5 giờ · Antigravity tuần này · thời tiết + lịch tháng, không có việc cần làm
+TITLE = os.environ.get("DASH_TITLE") or "Antigravity"   # tiêu đề mục usage (vd Antigravity)
 LAYOUT = (os.environ.get("DASH_LAYOUT") or "lich").strip().lower()
 SKIP_CALENDARS = {s.strip() for s in os.environ.get("DASH_SKIP_CALENDARS", "").split(",") if s.strip()}
 
@@ -254,7 +254,7 @@ def draw_claude(d, y: int, usage: dict, now: datetime, x0=None, x1=None) -> int:
     L = MARGIN if x0 is None else x0
     R = W - MARGIN if x1 is None else x1
     f_lab, f_pct, f_small = font("Bold", 24), font("Bold", 30), font("Regular", 22)
-    d.text((L, y), "CLAUDE", font=f_lab, fill=BLACK)
+    d.text((L, y), TITLE.upper(), font=f_lab, fill=BLACK)
     fetched = usage.get("fetched_at")
     if fetched:
         try:
@@ -347,9 +347,13 @@ def draw_claude_big(d, y: int, usage: dict | None, now: datetime) -> int:
     gap = 44
     col_w = (W - 2 * MARGIN - gap) / 2
     fable = _find_fable(usage)
+    tp_week = usage.get("third_party_seven_day")
     _claude_mini(d, MARGIN, y, col_w, "Phiên 5 giờ", usage.get("five_hour") or {}, now)
-    _claude_mini(d, MARGIN + col_w + gap, y, col_w, "Fable", fable, now,
-                 empty="chưa có số liệu Fable")
+    if tp_week is not None:
+        _claude_mini(d, MARGIN + col_w + gap, y, col_w, "Claude/GPT (tuần)", tp_week, now)
+    else:
+        _claude_mini(d, MARGIN + col_w + gap, y, col_w, "Fable", fable, now,
+                     empty="chưa có số liệu Fable")
     return y + 140
 
 
@@ -1018,7 +1022,7 @@ def render_lon(events, tasks, now, weather) -> Image.Image:
         try:
             ft = datetime.fromisoformat(usage["fetched_at"].replace("Z", "+00:00")).astimezone(TZ)
             stale = (now - ft).total_seconds() > 7200
-            note = f"SỐ LIỆU CŨ · {ft:%H:%M %d/%m}" if stale else f"Claude lúc {ft:%H:%M}"
+            note = f"SỐ LIỆU CŨ · {ft:%H:%M %d/%m}" if stale else f"{TITLE} lúc {ft:%H:%M}"
             fn = font("SemiBold" if stale else "Regular", 24)
             d.text((W - MARGIN - d.textlength(note, font=fn), y + 14), note, font=fn, fill=BLACK if stale else MID)
         except ValueError:
@@ -1027,8 +1031,8 @@ def render_lon(events, tasks, now, weather) -> Image.Image:
     d.line([(MARGIN, y), (W - MARGIN, y)], fill=BLACK, width=6)
     y += 22
 
-    # ---- 1 + 2: Claude phiên hiện tại, tuần này
-    for key, name in (("five_hour", "CLAUDE · PHIÊN HIỆN TẠI"), ("seven_day", "CLAUDE · TUẦN NÀY")):
+    # ---- 1 + 2: Antigravity phiên 5 giờ, tuần này
+    for key, name in (("five_hour", f"{TITLE.upper()} · PHIÊN 5 GIỜ"), ("seven_day", f"{TITLE.upper()} · TUẦN NÀY")):
         pct, lines = _claude_lines(usage.get(key) or {}, now)
         y = _big_row(d, y, name, "--", lines, pct, warn=pct is not None and pct >= 80)
         y += 18
@@ -1119,7 +1123,7 @@ def draw_claude_header(d, y, x0, x1, usage, now):
         cx = x0 + i * (cw + gap)
         v = usage.get(key) or {}
         pct = v.get("utilization")
-        d.text((cx, y), ("CLAUDE · " if i == 0 else "") + name.upper(), font=f_lab, fill=DARK)
+        d.text((cx, y), (f"{TITLE.upper()} · " if i == 0 else "") + name.upper(), font=f_lab, fill=DARK)
         if i == 1 and stale:
             d.text((cx + d.textlength(name.upper(), font=f_lab) + 14, y), "(SỐ LIỆU CŨ)", font=f_lab, fill=BLACK)
         d.text((cx - 4, y + 28), "--" if pct is None else f"{round(pct)}%", font=f_pct, fill=BLACK)
