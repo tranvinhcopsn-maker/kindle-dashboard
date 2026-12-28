@@ -689,7 +689,7 @@ def aqi_label(v):
     return "Nguy hại"
 
 
-def draw_icon(d, kind, cx, cy, s):
+def draw_icon(d, kind, cx, cy, s, bg_fill=WHITE):
     """Icon thời tiết đơn giản, nét đen, hợp e-ink. s = bán kính cơ sở."""
     import math
 
@@ -700,7 +700,7 @@ def draw_icon(d, kind, cx, cy, s):
             d.line([(x + math.cos(a) * r * 1.45, y + math.sin(a) * r * 1.45),
                     (x + math.cos(a) * r * 1.9, y + math.sin(a) * r * 1.9)], fill=BLACK, width=6)
 
-    def cloud(x, y, w, fill=WHITE):
+    def cloud(x, y, w, fill=bg_fill):
         h = w * 0.55
         parts = [(x - w * .30, y + h * .05, w * .28), (x + w * .02, y - h * .25, w * .34), (x + w * .32, y + h * .08, w * .24)]
         for px, py, r in parts:  # viền
@@ -1289,11 +1289,243 @@ def render_landscape(events, tasks, now, weather) -> Image.Image:
     return img
 
 
+def _rem_pct(item: dict | None) -> int | None:
+    """Quy đổi utilization (% đã dùng) sang % còn lại (0–100)."""
+    if not isinstance(item, dict) or item.get("utilization") is None:
+        return None
+    try:
+        return round(max(0.0, min(100.0, 100.0 - float(item["utilization"]))))
+    except (TypeError, ValueError):
+        return None
+
+
+def _rem_status(rem_pct: int | None) -> tuple[str, bool]:
+    if rem_pct is None:
+        return "Chưa có số liệu", False
+    if rem_pct <= 0:
+        return "Đã hết · Chờ đặt lại", True
+    if rem_pct <= 20:
+        return "Sắp hết hạn mức", True
+    if rem_pct <= 45:
+        return "Đang dùng dần", False
+    return "Thoải mái", False
+
+
+def _rem_time_compact(iso: str | None, now: datetime) -> tuple[str, datetime | None]:
+    if not iso:
+        return "", None
+    try:
+        t = datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone(TZ)
+    except ValueError:
+        return "", None
+    mins = max(0, int((t - now).total_seconds() // 60))
+    days, rem = divmod(mins, 1440)
+    hrs, m = divmod(rem, 60)
+    if days:
+        txt = f"còn {days} ngày {hrs} giờ" if hrs else f"còn {days} ngày"
+    elif hrs:
+        txt = f"còn {hrs}g {m:02d}p"
+    else:
+        txt = f"còn {m} phút"
+    return txt, t
+
+
+def render_agy(events, tasks, now, weather) -> Image.Image:
+    """Bố cục dọc tối giản: logo Antigravity + usage còn lại (ưu tiên tuần) + thời tiết."""
+    today = now.date()
+    img = Image.new("L", (CW, CH), WHITE)
+    d = ScaledDraw(img)
+    M = 56
+    FAINT = 244
+    usage = CLAUDE_USAGE or {}
+
+    # ============ 1. HEADER: Logo Antigravity + tên + ngày & giờ đồng bộ
+    y = 48
+    x = M
+    logo_path = next((p for p in Path(__file__).parent.iterdir() if p.name.lower() == "logo.png"), None)
+    if logo_path:
+        try:
+            lg = Image.open(logo_path).convert("RGBA")
+            lh = round(44 * SCALE)
+            lw = max(1, round(lg.width * lh / lg.height))
+            lg = lg.resize((lw, lh), Image.LANCZOS)
+            bg = Image.new("RGBA", lg.size, (255, 255, 255, 255))
+            bg.alpha_composite(lg)
+            img.paste(bg.convert("L"), (round(x * SCALE), round((y + 4) * SCALE)))
+            x += lw / SCALE + 16
+        except Exception as e:
+            print("Không đọc được logo.png:", e)
+
+    d.text((x, y + 26), TITLE, font=font("Bold", 38), fill=BLACK, anchor="lm")
+
+    date_str = f"{THU[today.weekday()]}, {today.day}/{today.month}"
+    f_date = font("SemiBold", 26)
+    d.text((W - M - d.textlength(date_str, font=f_date), y + 14), date_str, font=f_date, fill=BLACK, anchor="lm")
+
+    sync_str, stale = "Chưa đồng bộ", False
+    if usage.get("fetched_at"):
+        try:
+            ft = datetime.fromisoformat(usage["fetched_at"].replace("Z", "+00:00")).astimezone(TZ)
+            stale = (now - ft).total_seconds() > 7200
+            sync_str = f"SỐ LIỆU CŨ · {ft:%H:%M %d/%m}" if stale else f"Đồng bộ lúc {ft:%H:%M}"
+        except ValueError:
+            pass
+    f_sync = font("SemiBold" if stale else "Regular", 21)
+    d.text((W - M - d.textlength(sync_str, font=f_sync), y + 44), sync_str, font=f_sync, fill=BLACK if stale else MID, anchor="lm")
+
+    y += 78
+    d.line([(M, y), (W - M, y)], fill=BLACK, width=4)
+
+    # ============ 2. HERO: GIỚI HẠN TUẦN CÒN LẠI (ƯU TIÊN SỐ 1)
+    y += 44
+    week = usage.get("seven_day") or {}
+    w_rem = _rem_pct(week)
+    w_left_txt, w_reset_at = _rem_time_compact(week.get("resets_at"), now)
+    w_stat, w_warn = _rem_status(w_rem)
+
+    d.text((M, y + 18), "TUẦN NÀY · CÒN LẠI", font=font("Bold", 26), fill=DARK, anchor="lm")
+    fs = font("SemiBold", 23)
+    sw = d.textlength(w_stat, font=fs)
+    if w_warn:
+        d.rounded_rectangle([W - M - sw - 32, y - 2, W - M, y + 38], radius=19, fill=BLACK)
+        d.text((W - M - 16, y + 18), w_stat, font=fs, fill=WHITE, anchor="rm")
+    else:
+        d.rounded_rectangle([W - M - sw - 32, y - 2, W - M, y + 38], radius=19, outline=DARK, width=2)
+        d.text((W - M - 16, y + 18), w_stat, font=fs, fill=DARK, anchor="rm")
+
+    y += 66
+    f_hero_num = font("Bold", 264)
+    f_hero_pct = font("Bold", 116)
+    hy = y + 132
+    if w_rem is None:
+        d.text((W / 2, hy), "--", font=f_hero_num, fill=BLACK, anchor="mm")
+    else:
+        num_txt = f"{w_rem}"
+        pct_txt = "%"
+        nw = d.textlength(num_txt, font=f_hero_num)
+        pw = d.textlength(pct_txt, font=f_hero_pct)
+        hx = (W - (nw + pw + 8)) / 2
+        d.text((hx, hy), num_txt, font=f_hero_num, fill=BLACK, anchor="lm")
+        d.text((hx + nw + 8, hy - 38), pct_txt, font=f_hero_pct, fill=DARK, anchor="lm")
+
+    y = hy + 138
+    if w_reset_at:
+        when = f"{w_reset_at:%H:%M}" if w_reset_at.date() == today else f"{THU_NGAN[w_reset_at.weekday()]} {w_reset_at:%H:%M}"
+        d.text((W / 2, y), f"Đặt lại {when}   ·   {w_left_txt}", font=font("Medium", 28), fill=DARK, anchor="mm")
+    else:
+        d.text((W / 2, y), "Chưa có thời gian đặt lại", font=font("Regular", 26), fill=MID, anchor="mm")
+
+    y += 42
+    bx0, bx1, bh = M, W - M, 48
+    bw = bx1 - bx0
+    d.rounded_rectangle([bx0, y, bx1, y + bh], radius=bh // 2, fill=FAINT, outline=BLACK, width=4)
+    for q in (0.25, 0.5, 0.75):
+        qx = bx0 + bw * q
+        d.line([(qx, y + 10), (qx, y + bh - 10)], fill=LIGHT, width=2)
+    if w_rem:
+        fw = max(bh, bw * w_rem / 100.0)
+        d.rounded_rectangle([bx0, y, bx0 + fw, y + bh], radius=bh // 2, fill=BLACK)
+        for q in (0.25, 0.5, 0.75):
+            if w_rem > q * 100 + 3:
+                qx = bx0 + bw * q
+                d.line([(qx, y + 12), (qx, y + bh - 12)], fill=DARK, width=2)
+
+    y += bh + 12
+    if w_reset_at:
+        time_rem_frac = min(max((w_reset_at - now) / timedelta(days=7), 0.0), 1.0)
+        mx = bx0 + bw * time_rem_frac
+        d.polygon([(mx, y), (mx - 10, y + 14), (mx + 10, y + 14)], fill=DARK)
+        cap = f"còn {round(time_rem_frac * 100)}% thời gian tuần"
+        fc = font("Regular", 21)
+        cw = d.textlength(cap, font=fc)
+        cx = mx + 16 if mx + 16 + cw <= bx1 else mx - 16 - cw
+        d.text((cx, y + 7), cap, font=fc, fill=MID, anchor="lm")
+
+    # ============ 3. SECONDARY CARDS: PHIÊN 5 GIỜ & CLAUDE/GPT TUẦN
+    y += 58
+    gap = 28
+    card_h = 204
+
+    def draw_mini_card(x0, y0, cw, ch, title, item, fallback_note=""):
+        d.rounded_rectangle([x0, y0, x0 + cw, y0 + ch], radius=20, fill=WHITE, outline=LIGHT, width=3)
+        pad = 26
+        d.text((x0 + pad, y0 + 28), title, font=font("Bold", 21), fill=MID, anchor="lm")
+        rem = _rem_pct(item)
+        txt = "--" if rem is None else f"{rem}%"
+        d.text((x0 + pad, y0 + 90), txt, font=font("Bold", 70), fill=BLACK, anchor="lm")
+        by, mbh = y0 + 138, 14
+        d.rounded_rectangle([x0 + pad, by, x0 + cw - pad, by + mbh], radius=mbh // 2, fill=FAINT, outline=DARK, width=2)
+        if rem:
+            mfw = max(mbh, (cw - 2 * pad) * rem / 100.0)
+            d.rounded_rectangle([x0 + pad, by, x0 + pad + mfw, by + mbh], radius=mbh // 2, fill=BLACK)
+        left_s, rat = _rem_time_compact(item.get("resets_at") if isinstance(item, dict) else None, now)
+        if rat:
+            wh = f"{rat:%H:%M}" if rat.date() == today else f"{THU_NGAN[rat.weekday()]} {rat:%H:%M}"
+            note = f"Đặt lại {wh} · {left_s}"
+        else:
+            note = fallback_note
+        fn = font("Regular", 21)
+        d.text((x0 + pad, y0 + 174), fit(d, note, fn, cw - 2 * pad), font=fn, fill=MID, anchor="lm")
+
+    tp_week = usage.get("third_party_seven_day")
+    if isinstance(tp_week, dict) and tp_week.get("utilization") is not None:
+        cw1 = (W - 2 * M - gap) * 0.54
+        cw2 = (W - 2 * M - gap) - cw1
+        draw_mini_card(M, y, cw1, card_h, "PHIÊN 5 GIỜ · CÒN LẠI", usage.get("five_hour"), "Chưa bắt đầu phiên")
+        draw_mini_card(M + cw1 + gap, y, cw2, card_h, "CLAUDE / GPT · TUẦN", tp_week, "Đầy hạn mức")
+    else:
+        draw_mini_card(M, y, W - 2 * M, card_h, "PHIÊN 5 GIỜ · CÒN LẠI", usage.get("five_hour"), "Chưa bắt đầu phiên")
+
+    # ============ 4. WEATHER CARD: THỜI TIẾT QUY NHƠN
+    y += card_h + 42
+    d.line([(M, y), (W - M, y)], fill=BLACK, width=4)
+    y += 30
+
+    d.text((M, y + 12), "THỜI TIẾT · QUY NHƠN", font=font("Bold", 24), fill=DARK, anchor="lm")
+    if weather and weather.source:
+        src_txt = f"{weather.source} · {weather.at}" if weather.at else weather.source
+        f_src = font("Regular", 21)
+        d.text((W - M - d.textlength(src_txt, font=f_src), y + 12), src_txt, font=f_src, fill=MID, anchor="lm")
+
+    y += 42
+    wcard_h = 196
+    d.rounded_rectangle([M, y, W - M, y + wcard_h], radius=22, fill=FAINT, outline=LIGHT, width=2)
+
+    if weather:
+        cy_w = y + wcard_h / 2
+        draw_icon(d, weather.icon, M + 72, cy_w + 4, 46, bg_fill=FAINT)
+        f_temp = font("Bold", 112)
+        t_txt = f"{round(weather.temp)}°"
+        tx = M + 148
+        d.text((tx, cy_w + 2), t_txt, font=f_temp, fill=BLACK, anchor="lm")
+        tw = d.textlength(t_txt, font=f_temp)
+
+        div_x = tx + tw + 24
+        d.line([(div_x, y + 36), (div_x, y + wcard_h - 36)], fill=LIGHT, width=2)
+
+        rx = div_x + 28
+        rw = W - M - rx - 18
+        d.text((rx, y + 50), fit(d, weather.desc, font("Bold", 34), rw), font=font("Bold", 34), fill=BLACK, anchor="lm")
+        d.text((rx, y + 100), f"Thấp {round(weather.tmin)}°  ·  Cao {round(weather.tmax)}°", font=font("Medium", 26), fill=DARK, anchor="lm")
+        aqi_txt = f" · AQI {weather.aqi} {aqi_label(weather.aqi)}" if weather.aqi is not None else ""
+        rain_txt = weather.rain_text + aqi_txt
+        d.text((rx, y + 146), fit(d, rain_txt, font("Regular", 22), rw), font=font("Regular", 22), fill=MID, anchor="lm")
+    else:
+        d.text((W / 2, y + wcard_h / 2), "Chưa lấy được dữ liệu thời tiết", font=font("Medium", 28), fill=MID, anchor="mm")
+
+    # ============ 5. FOOTER
+    footer_y = H - 62
+    d.line([(M, footer_y), (W - M, footer_y)], fill=PALE, width=2)
+    d.text((M, footer_y + 28), f"Cập nhật {now.strftime('%H:%M · %d/%m/%Y')}", font=font("Regular", 22), fill=MID, anchor="lm")
+    draw_battery(d, footer_y + 15, now, x1=W - M)
+    return img
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="_site/dashboard.png")
     ap.add_argument("--sample", help="file JSON dữ liệu mẫu (không gọi Google)")
-    ap.add_argument("--layout", help="lich | claude | lon (mặc định lấy từ DASH_LAYOUT)")
+    ap.add_argument("--layout", help="lich | claude | lon | agy (mặc định lấy từ DASH_LAYOUT)")
     ap.add_argument("--now", help="giả lập thời điểm, vd 2026-11-03T10:30")
     ap.add_argument("--preview", help="(bố cục ngang) lưu thêm ảnh chưa xoay để xem trước")
     args = ap.parse_args()
@@ -1321,6 +1553,8 @@ def main():
         if args.preview:
             img.save(args.preview, optimize=True)
         img = img.transpose(Image.ROTATE_90)   # xoay ngược chiều kim đồng hồ: cổng sạc nằm bên trái
+    elif LAYOUT == "agy":
+        img = render_agy(events, tasks, now, weather)
     elif LAYOUT == "lon":
         img = render_lon(events, tasks, now, weather)
     else:

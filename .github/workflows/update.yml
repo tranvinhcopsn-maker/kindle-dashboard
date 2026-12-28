@@ -48,7 +48,7 @@ jobs:
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
           DASH_SKIP_CALENDARS: ${{ vars.DASH_SKIP_CALENDARS }}
-          DASH_LAYOUT: ${{ vars.DASH_LAYOUT || 'lon' }}   # lon (dọc: 3 số to, mặc định) / lich / claude
+          DASH_LAYOUT: ${{ vars.DASH_LAYOUT || 'agy' }}   # agy (dọc: Antigravity usage còn lại + thời tiết) / lon / lich / claude
           # Toạ độ thành phố cho thời tiết — sửa 2 số dưới (lấy từ Google Maps)
           DASH_LAT: "13.7782"
           DASH_LON: "109.2415"
